@@ -108,7 +108,7 @@ func main() {
 		})
 	}
 
-	store := redisstore.New(rdb, ttl, redisContext)
+	store := redisstore.New(rdb, ttl, redisContext, redisCluster)
 	klog.Infof("redis client initialized")
 
 	// 1) gRPC sink server

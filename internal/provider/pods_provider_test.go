@@ -28,13 +28,37 @@ import (
 	"activescale/internal/podmetrics"
 )
 
-type fakeMetricStore map[string]float64
+type fakeMetricStore struct {
+	values      map[string]float64
+	singleReads int
+	batchReads  int
+}
 
-func (s fakeMetricStore) GetGauge(_ context.Context, podIdentity, _ string) (float64, bool, error) {
+func (s *fakeMetricStore) GetGauge(_ context.Context, podIdentity, _ string) (float64, bool, error) {
+	s.singleReads++
+	return s.sample(podIdentity)
+}
+
+func (s *fakeMetricStore) GetGauges(_ context.Context, podIdentities []string, _ string) (map[string]float64, error) {
+	s.batchReads++
+	values := make(map[string]float64)
+	for _, podIdentity := range podIdentities {
+		value, found, err := s.sample(podIdentity)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			values[podIdentity] = value
+		}
+	}
+	return values, nil
+}
+
+func (s *fakeMetricStore) sample(podIdentity string) (float64, bool, error) {
 	if podIdentity == "storage-error.test" {
 		return 0, false, errors.New("Redis is unavailable")
 	}
-	value, found := s[podIdentity]
+	value, found := s.values[podIdentity]
 	return value, found, nil
 }
 
@@ -74,7 +98,8 @@ func TestCustomMetricsHTTP(t *testing.T) {
 		testPod("uncollected", "missing"),
 		testPod("storage-error", "broken"),
 	)
-	provider := NewPodsProvider(kube, fakeMetricStore{"idle.test": 0, "busy.v2.test": 7, "busy.v2.other": 12}, time.Hour)
+	store := &fakeMetricStore{values: map[string]float64{"idle.test": 0, "busy.v2.test": 7, "busy.v2.other": 12}}
+	provider := NewPodsProvider(kube, store, time.Hour)
 	handler := customMetricsHandler(t, provider)
 
 	for _, test := range tests {
@@ -84,6 +109,9 @@ func TestCustomMetricsHTTP(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			if response.Code != test.status {
 				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
+			}
+			if test.name == "partial selector" && (store.batchReads != 1 || store.singleReads != 0) {
+				t.Fatalf("selector made %d batch reads and %d single reads, want one batch read", store.batchReads, store.singleReads)
 			}
 			if test.status != http.StatusOK {
 				return
