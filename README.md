@@ -30,11 +30,11 @@ REDIS_CLUSTER=false REDIS_ADDR=localhost:6379 go run ./cmd/activescale
 
 ## Image releases
 
-Run the `release` workflow manually from `main` in `candidate` mode to build the `linux/amd64` and `linux/arm64` image as `ghcr.io/anyflow/activescale:rc-<commit>`. Use the image digest from the workflow summary for deployment verification.
+Run the `candidate` workflow manually from `main` to build the `linux/amd64` and `linux/arm64` image as `ghcr.io/anyflow/activescale:rc-<commit>`. Use the image digest from the workflow summary for deployment verification.
 
-After verification, run the workflow in `publish` mode with the candidate commit and digest. It promotes the same image index to the versioned tag and `latest`.
+After verification, open a PR adding a new `## x.y.z` section at the top of [CHANGELOG.md](CHANGELOG.md). Use `<!-- candidate: <full-commit-sha> sha256:<index-digest> -->` as the first line below the heading and put the release notes below it. Merging that PR into `main` starts the `release` workflow, which promotes the verified image index to the versioned tag and `latest`, tags the candidate commit, and uses the changelog section as the GitHub Release body.
 
-The workflow applies the highest Conventional Commit bump from the latest stable Git tag through the candidate commit. A breaking change bumps the major version, `feat` bumps the minor version, and `fix` or `perf` bumps the patch version. Changes to the Go code, Go dependencies, Dockerfile, or Docker build context rules default to a patch bump when the commit history has no higher bump. Documentation-only changes without a release-worthy commit skip publishing.
+The changelog version must match the highest Conventional Commit bump from the latest stable Git tag through the candidate commit. A breaking change bumps the major version, `feat` bumps the minor version, and `fix` or `perf` bumps the patch version. Changes to the Go code, Go dependencies, Dockerfile, or Docker build context rules default to a patch bump when the commit history has no higher bump.
 
 Each release has a matching Git tag such as `v0.2.0` and image tag such as `ghcr.io/anyflow/activescale:0.2.0`.
 
