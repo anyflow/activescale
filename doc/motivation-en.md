@@ -152,16 +152,16 @@ Expose two endpoints: one for Istio/Envoy and one for kube-apiserver. Implement 
 <https://github.com/envoyproxy/go-control-plane>
 
 1. Receive a gRPC `StreamMetrics` request.
-2. Resolve the Pod and namespace from `node.metadata` or the Istio `node.id` fallback.
+2. Build `pod.namespace` from `node.metadata` or use the third field of a compatible `node.id`.
 3. Classify and aggregate observed Envoy gauges as `inbound_active_requests`, `outbound_active_requests`, and `active_connections`.
-4. Store each value in Redis under `{context, namespace, pod, metric}` with a TTL.
+4. Store each value in Redis under `<context>:<pod>.<namespace>:<metric>` with a TTL.
 
 ### kube-apiserver API Logic
 
 <https://github.com/kubernetes-sigs/custom-metrics-apiserver>
 
 - Use the [Custom Metrics API](https://kubernetes.io/docs/reference/external-api/custom-metrics.v1beta2/) because another `APIService`, such as KEDA, may already use the [External Metrics API](https://kubernetes.io/docs/reference/external-api/external-metrics.v1beta1/). This means another Custom Metrics Adapter, such as Prometheus Adapter, cannot be used at the same time; KEDA remains an option when that is required.
-- When a request such as `GET /apis/custom.metrics.k8s.io/v1beta2/namespaces/default/pods/*/inbound_active_requests?labelSelector=...` arrives, query Redis by namespace, Pod, and metric name.
+- When a request such as `GET /apis/custom.metrics.k8s.io/v1beta2/namespaces/default/pods/*/inbound_active_requests?labelSelector=...` arrives, query Redis by the `pod.namespace` identity and metric name.
 - Return the requested metric as a **list of per-Pod values** for the target Deployment so the HPA can calculate the average. `outbound_active_requests` and `active_connections` use the same response shape.
 
 # Related Kubernetes Manifest Example

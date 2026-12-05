@@ -20,18 +20,18 @@ func New(rdb redis.Cmdable, ttl time.Duration, context string) *Store {
 	return &Store{rdb: rdb, ttl: ttl, context: context}
 }
 
-func (s *Store) key(ns, pod, metric string) string {
-	return fmt.Sprintf("%s:%s:%s:%s", s.context, ns, pod, metric)
+func (s *Store) key(podIdentity, metric string) string {
+	return fmt.Sprintf("%s:%s:%s", s.context, podIdentity, metric)
 }
 
 // SetGauge stores a single gauge value with TTL.
-func (s *Store) SetGauge(ctx context.Context, ns, pod, metric string, val float64) error {
-	return s.rdb.Set(ctx, s.key(ns, pod, metric), fmt.Sprintf("%.6f", val), s.ttl).Err()
+func (s *Store) SetGauge(ctx context.Context, podIdentity, metric string, val float64) error {
+	return s.rdb.Set(ctx, s.key(podIdentity, metric), fmt.Sprintf("%.6f", val), s.ttl).Err()
 }
 
 // GetGauge returns (value, ok, err). ok=false means missing/expired.
-func (s *Store) GetGauge(ctx context.Context, ns, pod, metric string) (float64, bool, error) {
-	v, err := s.rdb.Get(ctx, s.key(ns, pod, metric)).Result()
+func (s *Store) GetGauge(ctx context.Context, podIdentity, metric string) (float64, bool, error) {
+	v, err := s.rdb.Get(ctx, s.key(podIdentity, metric)).Result()
 	if err == redis.Nil {
 		return 0, false, nil
 	}

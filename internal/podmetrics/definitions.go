@@ -28,6 +28,11 @@ var definitions = []definition{
 	},
 }
 
+// PodIdentity joins a Pod name and its namespace in the Envoy node ID format.
+func PodIdentity(podName, namespace string) string {
+	return podName + "." + namespace
+}
+
 func Names() []string {
 	names := make([]string, 0, len(definitions))
 	for _, definition := range definitions {

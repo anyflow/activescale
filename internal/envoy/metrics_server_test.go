@@ -1,12 +1,64 @@
 package envoy
 
 import (
-	podmetrics "activescale/internal/podmetrics"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	"activescale/internal/podmetrics"
 )
+
+func TestExtractPodIdentity(t *testing.T) {
+	t.Parallel()
+
+	const nodeID = "sidecar~10.0.0.1~api.v2.default~routing.example"
+	tests := []struct {
+		name string
+		node *corev3.Node
+		want string
+	}{
+		{
+			name: "prefer metadata over node ID",
+			node: &corev3.Node{
+				Id: nodeID,
+				Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+					"NAME":      structpb.NewStringValue(" api.v2 "),
+					"NAMESPACE": structpb.NewStringValue(" other "),
+				}},
+			},
+			want: "api.v2.other",
+		},
+		{
+			name: "preserve the full Pod identity from the node ID",
+			node: &corev3.Node{Id: nodeID},
+			want: "api.v2.default",
+		},
+		{
+			name: "fall back with incomplete metadata",
+			node: &corev3.Node{
+				Id: nodeID,
+				Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+					"NAME": structpb.NewStringValue("incomplete"),
+				}},
+			},
+			want: "api.v2.default",
+		},
+		{name: "missing node"},
+		{name: "opaque node ID", node: &corev3.Node{Id: "api.v2.default"}},
+		{name: "identity without namespace", node: &corev3.Node{Id: "sidecar~10.0.0.1~api.~routing.example"}},
+		{name: "Redis key separator in identity", node: &corev3.Node{Id: "sidecar~10.0.0.1~api:v2.default~routing.example"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := extractPodIdentity(test.node); got != test.want {
+				t.Errorf("Pod identity = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
 
 func TestCollectMetricValues(t *testing.T) {
 	t.Parallel()

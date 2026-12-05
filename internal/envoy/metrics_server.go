@@ -7,17 +7,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	podmetrics "activescale/internal/podmetrics"
-	redisstore "activescale/internal/redis"
-
-	dto "github.com/prometheus/client_model/go"
-	"google.golang.org/grpc"
-	"google.golang.org/protobuf/types/known/structpb"
-	"k8s.io/klog/v2"
-
-	// Envoy go-control-plane (예시 import)
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	metricsv3 "github.com/envoyproxy/go-control-plane/envoy/service/metrics/v3"
+	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/grpc"
+	"k8s.io/klog/v2"
+
+	"activescale/internal/podmetrics"
+	redisstore "activescale/internal/redis"
 )
 
 type MetricsServer struct {
@@ -49,7 +46,7 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 		go s.logSummary()
 	})
 
-	var streamNS, streamPod string
+	var podIdentity string
 	missingLogged := false
 	for {
 		msg, err := stream.Recv()
@@ -59,11 +56,10 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 		}
 		atomic.AddUint64(&s.recvMessages, 1)
 
-		if streamNS == "" || streamPod == "" {
-			streamNS, streamPod = extractPodIdentity(msg.GetIdentifier().GetNode())
+		if podIdentity == "" {
+			podIdentity = extractPodIdentity(msg.GetIdentifier().GetNode())
 		}
-		if streamNS == "" || streamPod == "" {
-			// 식별 불가면 그냥 무시(또는 metric name만 저장 등 정책 선택)
+		if podIdentity == "" {
 			if !missingLogged {
 				klog.V(4).Info("missing pod identity in metrics stream")
 				missingLogged = true
@@ -80,11 +76,11 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 			if !seenValues[metricName] {
 				continue
 			}
-			if err := s.store.SetGauge(ctx, streamNS, streamPod, metricName, metricValues[metricName]); err != nil {
-				klog.Warningf("redis set failed ns=%s pod=%s: %v", streamNS, streamPod, err)
+			if err := s.store.SetGauge(ctx, podIdentity, metricName, metricValues[metricName]); err != nil {
+				klog.Warningf("redis set failed pod_identity=%s: %v", podIdentity, err)
 			} else {
 				atomic.AddUint64(&s.storedMetrics, 1)
-				klog.V(4).Infof("stored %s ns=%s pod=%s value=%.6f", metricName, streamNS, streamPod, metricValues[metricName])
+				klog.V(4).Infof("stored %s pod_identity=%s value=%.6f", metricName, podIdentity, metricValues[metricName])
 			}
 		}
 	}
@@ -134,62 +130,23 @@ func (s *MetricsServer) logSummary() {
 	}
 }
 
-func extractPodIdentity(node *corev3.Node) (namespace, pod string) {
-	if node == nil {
-		return "", ""
+func extractPodIdentity(node *corev3.Node) string {
+	fields := node.GetMetadata().GetFields()
+	podName := strings.TrimSpace(fields["NAME"].GetStringValue())
+	namespace := strings.TrimSpace(fields["NAMESPACE"].GetStringValue())
+	if podName != "" && namespace != "" {
+		return podmetrics.PodIdentity(podName, namespace)
 	}
 
-	if metadataNamespace, metadataPod := podIdentityFromMetadata(node.GetMetadata()); metadataNamespace != "" && metadataPod != "" {
-		return metadataNamespace, metadataPod
+	// The third node ID field contains the full Pod identity before the DNS domain.
+	parts := strings.SplitN(node.GetId(), "~", 4)
+	if len(parts) != 4 || parts[3] == "" {
+		return ""
 	}
 
-	// Istio node.id 형식 fallback: sidecar~<ip>~<pod>.<namespace>~<namespace>.svc.cluster.local
-	id := node.GetId()
-	if id == "" {
-		return "", ""
+	podIdentity := parts[2]
+	if strings.IndexByte(podIdentity, '.') < 1 || strings.HasSuffix(podIdentity, ".") || strings.ContainsRune(podIdentity, ':') {
+		return ""
 	}
-	parts := strings.Split(id, "~")
-	if len(parts) < 4 {
-		return "", ""
-	}
-	podNS := parts[2]
-	nsDomain := parts[3]
-	if podNS == "" || nsDomain == "" {
-		return "", ""
-	}
-	podParts := strings.SplitN(podNS, ".", 2)
-	if len(podParts) != 2 {
-		return "", ""
-	}
-	pod = podParts[0]
-	namespace = strings.SplitN(nsDomain, ".", 2)[0]
-	if pod == "" || namespace == "" {
-		return "", ""
-	}
-	return namespace, pod
-}
-
-func podIdentityFromMetadata(metadata *structpb.Struct) (namespace, pod string) {
-	if metadata == nil {
-		return "", ""
-	}
-
-	fields := metadata.GetFields()
-	if len(fields) == 0 {
-		return "", ""
-	}
-
-	nameField, hasName := fields["NAME"]
-	namespaceField, hasNamespace := fields["NAMESPACE"]
-	if !hasName || !hasNamespace {
-		return "", ""
-	}
-
-	pod = strings.TrimSpace(nameField.GetStringValue())
-	namespace = strings.TrimSpace(namespaceField.GetStringValue())
-	if pod == "" || namespace == "" {
-		return "", ""
-	}
-
-	return namespace, pod
+	return podIdentity
 }

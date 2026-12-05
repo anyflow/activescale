@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	podmetrics "activescale/internal/podmetrics"
-
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -20,10 +18,12 @@ import (
 
 	custommetrics "k8s.io/metrics/pkg/apis/custom_metrics"
 	cmprovider "sigs.k8s.io/custom-metrics-apiserver/pkg/provider"
+
+	"activescale/internal/podmetrics"
 )
 
 type metricStore interface {
-	GetGauge(context.Context, string, string, string) (float64, bool, error)
+	GetGauge(ctx context.Context, podIdentity, metric string) (float64, bool, error)
 }
 
 type PodsProvider struct {
@@ -81,7 +81,8 @@ func (p *PodsProvider) GetMetricBySelector(
 	}
 
 	for _, pod := range pods.Items {
-		val, ok, err := p.store.GetGauge(ctx, namespace, pod.Name, info.Metric)
+		podIdentity := podmetrics.PodIdentity(pod.Name, namespace)
+		val, ok, err := p.store.GetGauge(ctx, podIdentity, info.Metric)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +128,8 @@ func (p *PodsProvider) GetMetricByName(
 	})
 	atomic.AddUint64(&p.queryCount, 1)
 	klog.V(2).Infof("custom metrics query namespace=%s pod=%s metric=%s", name.Namespace, name.Name, info.Metric)
-	val, ok, err := p.store.GetGauge(ctx, name.Namespace, name.Name, info.Metric)
+	podIdentity := podmetrics.PodIdentity(name.Name, name.Namespace)
+	val, ok, err := p.store.GetGauge(ctx, podIdentity, info.Metric)
 	if err != nil {
 		return nil, err
 	}
