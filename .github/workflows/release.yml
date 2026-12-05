@@ -8,9 +8,27 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Build a verification candidate or publish a verified candidate
+        type: choice
+        required: true
+        default: candidate
+        options:
+          - candidate
+          - publish
+      candidate_commit:
+        description: Full candidate Git commit SHA for publish mode
+        type: string
+      candidate_digest:
+        description: Verified candidate OCI index digest for publish mode
+        type: string
 
 permissions:
   contents: read
+
+env:
+  IMAGE: ghcr.io/anyflow/activescale
 
 jobs:
   test:
@@ -26,8 +44,56 @@ jobs:
       - name: Test
         run: go test ./...
 
+  candidate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'candidate'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN }}
+
+      - name: Build and push candidate image
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ env.IMAGE }}:rc-${{ github.sha }}
+
+      - name: Record candidate image
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          {
+            echo "### Verification candidate"
+            printf 'Commit `%s`\n' "$GITHUB_SHA"
+            printf 'Image `%s@%s`\n' "$IMAGE" "$DIGEST"
+            printf 'Tag `rc-%s`\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'
     needs: test
     runs-on: ubuntu-latest
     permissions:
@@ -36,10 +102,23 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+    env:
+      CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+      CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      - name: Verify candidate commit
+        run: |
+          set -euo pipefail
+          if [[ ! "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ || ! "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'Publish mode requires a full commit SHA and an OCI index digest.' >&2
+            exit 1
+          fi
+          git fetch origin main --tags
+          git merge-base --is-ancestor "$CANDIDATE_COMMIT" origin/main
 
       - name: Determine version
         id: version
@@ -49,16 +128,16 @@ jobs:
           BASE_REVISION: 7867f8a6c56e1f1424dfb4127c4d9614f0d766a0
         run: |
           set -euo pipefail
-          git fetch origin main --tags
 
-          last_tag="$(git tag --merged HEAD --sort=-version:refname --list | sed -n -E '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/p' | sed -n '1p')"
+          last_tag="$(git tag --merged origin/main --sort=-version:refname --list | sed -n -E '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/p' | sed -n '1p')"
           if [ -n "${last_tag}" ]; then
+            git merge-base --is-ancestor "${last_tag}" "${CANDIDATE_COMMIT}"
             current_version="${last_tag#v}"
-            commit_range="${last_tag}..HEAD"
+            commit_range="${last_tag}..${CANDIDATE_COMMIT}"
           else
-            git merge-base --is-ancestor "${BASE_REVISION}" HEAD
+            git merge-base --is-ancestor "${BASE_REVISION}" "${CANDIDATE_COMMIT}"
             current_version="${BASE_VERSION}"
-            commit_range="${BASE_REVISION}..HEAD"
+            commit_range="${BASE_REVISION}..${CANDIDATE_COMMIT}"
           fi
 
           IFS=. read -r major minor patch extra <<< "${current_version}"
@@ -100,12 +179,6 @@ jobs:
           echo 'release=true' >> "${GITHUB_OUTPUT}"
           echo "version=${next_version}" >> "${GITHUB_OUTPUT}"
 
-      - name: Set up QEMU
-        if: steps.version.outputs.release == 'true'
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
-
       - name: Set up Docker Buildx
         if: steps.version.outputs.release == 'true'
         uses: docker/setup-buildx-action@v4
@@ -118,19 +191,29 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GHCR_TOKEN }}
 
-      - name: Build and publish image
+      - name: Promote verified candidate image
         if: steps.version.outputs.release == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-          tags: |
-            ghcr.io/anyflow/activescale:${{ steps.version.outputs.version }}
-            ghcr.io/anyflow/activescale:latest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$(docker buildx imagetools inspect "${IMAGE}:rc-${CANDIDATE_COMMIT}" --format '{{json .Manifest}}')"
+          if ! jq -e --arg digest "$CANDIDATE_DIGEST" '
+            .digest == $digest and
+            ([.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"])
+          ' <<< "$manifest" > /dev/null; then
+            echo 'The verified digest must match the amd64/arm64 candidate image for this commit.' >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create \
+            --tag "${IMAGE}:${VERSION}" \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}@${CANDIDATE_DIGEST}"
+          for tag in "$VERSION" latest; do
+            published_digest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}' | jq -er '.digest')"
+            test "$published_digest" = "$CANDIDATE_DIGEST"
+          done
 
       - name: Create Git tag
         if: steps.version.outputs.release == 'true'
@@ -140,5 +223,5 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git tag -a "v${VERSION}" -m "activescale ${VERSION}"
+          git tag -a "v${VERSION}" -m "activescale ${VERSION}" "$CANDIDATE_COMMIT"
           git push origin "v${VERSION}"
