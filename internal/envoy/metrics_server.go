@@ -11,6 +11,8 @@ import (
 	metricsv3 "github.com/envoyproxy/go-control-plane/envoy/service/metrics/v3"
 	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
 	"activescale/internal/podmetrics"
@@ -51,7 +53,11 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
-			klog.Warningf("metrics stream recv error: %v", err)
+			if status.Code(err) == codes.Canceled {
+				klog.V(4).Infof("metrics stream ended: %v", err)
+			} else {
+				klog.Warningf("metrics stream recv error: %v", err)
+			}
 			return err
 		}
 		atomic.AddUint64(&s.recvMessages, 1)

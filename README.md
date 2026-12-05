@@ -151,6 +151,8 @@ Activescale builds the `<pod>.<namespace>` identity from `node.metadata.NAME` an
 When either field is missing, it uses the full third field of a compatible `node.id` (`sidecar~<ip>~<pod>.<namespace>~<dns-domain>`).
 Redis stores each gauge under `<REDIS_CONTEXT>:<pod>.<namespace>:<metric>`. After an upgrade from the separate namespace and Pod key format, fresh Envoy samples populate the new keys.
 
+The metrics gRPC server sends `GOAWAY` at a connection age of five minutes, with gRPC's ±10% jitter, and closes any remaining streams five seconds later. Envoy opens a fresh stream on a subsequent metrics flush, which can reach a newly added replica. During scale-out, check that fresh samples arrive before their Redis TTL expires.
+
 ### Summary Counters Meaning
 
 - `messages`: number of `StreamMetrics` messages received (one `Recv()` call).
