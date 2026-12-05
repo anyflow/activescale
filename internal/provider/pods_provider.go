@@ -24,6 +24,7 @@ import (
 
 type metricStore interface {
 	GetGauge(ctx context.Context, podIdentity, metric string) (float64, bool, error)
+	GetGauges(ctx context.Context, podIdentities []string, metric string) (map[string]float64, error)
 }
 
 type PodsProvider struct {
@@ -76,16 +77,21 @@ func (p *PodsProvider) GetMetricBySelector(
 	}
 
 	now := metav1.NewTime(time.Now())
+	podIdentities := make([]string, len(pods.Items))
+	for i, pod := range pods.Items {
+		podIdentities[i] = podmetrics.PodIdentity(pod.Name, namespace)
+	}
+	values, err := p.store.GetGauges(ctx, podIdentities, info.Metric)
+	if err != nil {
+		return nil, err
+	}
+
 	out := &custommetrics.MetricValueList{
 		Items: make([]custommetrics.MetricValue, 0, len(pods.Items)),
 	}
 
-	for _, pod := range pods.Items {
-		podIdentity := podmetrics.PodIdentity(pod.Name, namespace)
-		val, ok, err := p.store.GetGauge(ctx, podIdentity, info.Metric)
-		if err != nil {
-			return nil, err
-		}
+	for i, pod := range pods.Items {
+		val, ok := values[podIdentities[i]]
 		if !ok {
 			continue
 		}
