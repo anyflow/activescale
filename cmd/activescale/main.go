@@ -28,6 +28,7 @@ import (
 const (
 	metricsConnectionMaxAge   = 5 * time.Minute
 	metricsConnectionAgeGrace = 5 * time.Second
+	readinessTimeout          = 2 * time.Second
 )
 
 func main() {
@@ -101,14 +102,16 @@ func main() {
 	if redisCluster {
 		klog.Infof("redis mode=cluster addr=%s", redisAddr)
 		rdb = redis.NewClusterClient(&redis.ClusterOptions{
-			Addrs:     []string{redisAddr},
-			TLSConfig: tlsConfig,
+			Addrs:                 []string{redisAddr},
+			TLSConfig:             tlsConfig,
+			ContextTimeoutEnabled: true,
 		})
 	} else {
 		klog.Infof("redis mode=standalone addr=%s", redisAddr)
 		rdb = redis.NewClient(&redis.Options{
-			Addr:      redisAddr,
-			TLSConfig: tlsConfig,
+			Addr:                  redisAddr,
+			TLSConfig:             tlsConfig,
+			ContextTimeoutEnabled: true,
 		})
 	}
 
@@ -148,6 +151,14 @@ func main() {
 
 	podsProvider := adapterprovider.NewPodsProvider(kube, store, defaultSummaryInterval)
 	cmd.WithCustomMetrics(podsProvider)
+	metricsServer, err := cmd.Server()
+	if err != nil {
+		klog.Fatalf("adapter server: %v", err)
+	}
+	checkMetricsAPI, err := metricsAPIReadinessCheck(metricsServer.GenericAPIServer.LoopbackClientConfig)
+	if err != nil {
+		klog.Fatalf("adapter readiness client: %v", err)
+	}
 
 	go func() {
 		if err := cmd.Run(context.Background()); err != nil {
@@ -161,24 +172,14 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := rdb.Ping(ctx).Err(); err != nil {
-			klog.Warningf("readiness check failed: %v", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("not ready"))
-			return
-		}
-		if _, err := kube.Discovery().ServerVersion(); err != nil {
-			klog.Warningf("readiness check failed (kube): %v", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("not ready"))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ready"))
-	})
+	mux.HandleFunc("/readyz", readinessHandler(readinessTimeout,
+		readinessCheck{"Redis PING", func(ctx context.Context) error { return rdb.Ping(ctx).Err() }},
+		readinessCheck{"Kubernetes /version", func(ctx context.Context) error {
+			_, err := kube.DiscoveryClient.ServerVersionWithContext(ctx)
+			return err
+		}},
+		readinessCheck{"Custom Metrics HTTPS /readyz", checkMetricsAPI},
+	))
 	klog.Fatalf("http server error: %v", http.ListenAndServe(":18080", mux))
 }
 

@@ -28,6 +28,8 @@ To run the adapter with an accessible Kubernetes API and a local standalone Redi
 REDIS_CLUSTER=false REDIS_ADDR=localhost:6379 go run ./cmd/activescale
 ```
 
+The HTTP readiness probe at `:18080/readyz` checks Redis `PING`, Kubernetes `/version`, and the adapter's own HTTPS `/readyz` in parallel within a shared two-second deadline.
+
 ## Image releases
 
 Run the `candidate` workflow manually from `main` to build the `linux/amd64` and `linux/arm64` image as `ghcr.io/anyflow/activescale:rc-<commit>`. Use the image digest from the workflow summary for deployment verification.
