@@ -30,7 +30,11 @@ REDIS_CLUSTER=false REDIS_ADDR=localhost:6379 go run ./cmd/activescale
 
 ## Image releases
 
-GitHub Actions tests pull requests and publishes the `linux/amd64` and `linux/arm64` image to GHCR from `main`. The workflow uses the latest stable Git tag reachable from the release commit and applies the highest Conventional Commit bump since that tag. A breaking change bumps the major version, `feat` bumps the minor version, and `fix` or `perf` bumps the patch version. Changes to the Go code, Go dependencies, Dockerfile, or Docker build context rules default to a patch bump when the commit history has no higher bump. Documentation-only changes without a release-worthy commit skip publishing.
+Run the `release` workflow manually from `main` in `candidate` mode to build the `linux/amd64` and `linux/arm64` image as `ghcr.io/anyflow/activescale:rc-<commit>`. Use the image digest from the workflow summary for deployment verification.
+
+After verification, run the workflow in `publish` mode with the candidate commit and digest. It promotes the same image index to the versioned tag and `latest`.
+
+The workflow applies the highest Conventional Commit bump from the latest stable Git tag through the candidate commit. A breaking change bumps the major version, `feat` bumps the minor version, and `fix` or `perf` bumps the patch version. Changes to the Go code, Go dependencies, Dockerfile, or Docker build context rules default to a patch bump when the commit history has no higher bump. Documentation-only changes without a release-worthy commit skip publishing.
 
 Each release has a matching Git tag such as `v0.2.0` and image tag such as `ghcr.io/anyflow/activescale:0.2.0`.
 
