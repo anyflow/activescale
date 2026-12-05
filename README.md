@@ -161,6 +161,8 @@ The metrics gRPC server sends `GOAWAY` at a connection age of five minutes, with
 
 ### Summary Counters Meaning
 
+Summary logs run every `30s` by default. `LOG_METRICS_SUMMARY_INTERVAL` values below `5s` log a startup warning and use the default.
+
 - `messages`: number of `StreamMetrics` messages received (one `Recv()` call).
 - `stored_metrics`: number of metric writes stored in Redis for accepted request and connection samples.
 - `dropped_by_ids`: messages dropped because pod identity could not be extracted.
@@ -223,7 +225,7 @@ Activescale reads both Envoy HTTP connection manager and listener stats, dependi
 
 ### Missing metric values
 
-Each observed Envoy gauge has a Redis TTL of `20s` by default, configurable through `METRIC_TTL` or `--ttl`. Receiving another metric for the same Pod leaves this value and its TTL unchanged.
+Each observed Envoy gauge has a Redis TTL of `20s` by default, configurable through `METRIC_TTL` or `--ttl`. The `--ttl` flag takes precedence over `METRIC_TTL`. A final TTL below `10s` logs a startup warning and uses `20s`. Receiving another metric for the same Pod leaves this value and its TTL unchanged.
 
 Selector requests read matching Pod gauges in one `MGET` in standalone mode or in parallel per-node `GET` pipelines in Redis Cluster mode.
 

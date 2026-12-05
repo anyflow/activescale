@@ -22,6 +22,40 @@ import (
 	redisstore "activescale/internal/redis"
 )
 
+func TestDurationWithMinimum(t *testing.T) {
+	settings := []struct {
+		name     string
+		minimum  time.Duration
+		fallback time.Duration
+	}{
+		{"METRIC_TTL/--ttl", minimumMetricTTL, defaultMetricTTL},
+		{"LOG_METRICS_SUMMARY_INTERVAL", minimumSummaryInterval, defaultSummaryInterval},
+	}
+	for _, setting := range settings {
+		t.Run(setting.name, func(t *testing.T) {
+			tests := []struct {
+				name  string
+				value time.Duration
+				want  time.Duration
+			}{
+				{"negative", -time.Second, setting.fallback},
+				{"zero", 0, setting.fallback},
+				{"below minimum", setting.minimum - time.Millisecond, setting.fallback},
+				{"minimum", setting.minimum, setting.minimum},
+				{"above minimum", setting.minimum + time.Second, setting.minimum + time.Second},
+				{"default", setting.fallback, setting.fallback},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					if got := durationWithMinimum(setting.name, tt.value, setting.minimum, setting.fallback); got != tt.want {
+						t.Errorf("durationWithMinimum(%s, %s) = %s, want %s", setting.name, tt.value, got, tt.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestMetricsStreamResumesAfterConnectionAge(t *testing.T) {
 	const ttl = 20 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), ttl)

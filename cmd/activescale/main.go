@@ -29,6 +29,10 @@ const (
 	metricsConnectionMaxAge   = 5 * time.Minute
 	metricsConnectionAgeGrace = 5 * time.Second
 	readinessTimeout          = 2 * time.Second
+	defaultMetricTTL          = 20 * time.Second
+	minimumMetricTTL          = 10 * time.Second
+	defaultSummaryInterval    = 30 * time.Second
+	minimumSummaryInterval    = 5 * time.Second
 )
 
 func main() {
@@ -45,8 +49,8 @@ func main() {
 	defaultRedisContext := envOr("REDIS_CONTEXT", "activescale:tcn")
 	defaultGRPCPort := envOr("GRPC_PORT", "9000")
 	defaultGRPCMaxRecvMsgSize := envInt("GRPC_MAX_RECV_MSG_SIZE", 32*1024*1024)
-	defaultTTL := envDuration("METRIC_TTL", 20*time.Second)
-	defaultSummaryInterval := envDuration("LOG_METRICS_SUMMARY_INTERVAL", 30*time.Second)
+	defaultTTL := envDuration("METRIC_TTL", defaultMetricTTL)
+	summaryInterval := envDuration("LOG_METRICS_SUMMARY_INTERVAL", defaultSummaryInterval)
 
 	if envVerbosity := os.Getenv("LOG_VERBOSITY"); envVerbosity != "" {
 		if err := pflag.CommandLine.Set("v", envVerbosity); err != nil {
@@ -62,9 +66,11 @@ func main() {
 		klog.Fatalf("parse flags: %v", err)
 	}
 	defer klog.Flush()
+	ttl = durationWithMinimum("METRIC_TTL/--ttl", ttl, minimumMetricTTL, defaultMetricTTL)
+	summaryInterval = durationWithMinimum("LOG_METRICS_SUMMARY_INTERVAL", summaryInterval, minimumSummaryInterval, defaultSummaryInterval)
 	klog.Infof("starting activescale init")
 	klog.Infof("config grpc_port=%s grpc_max_recv_msg_size=%d redis_addr=%s redis_context=%s ttl=%s log_verbosity=%s summary_interval=%s",
-		grpcPort, defaultGRPCMaxRecvMsgSize, redisAddr, redisContext, ttl, pflag.CommandLine.Lookup("v").Value.String(), defaultSummaryInterval)
+		grpcPort, defaultGRPCMaxRecvMsgSize, redisAddr, redisContext, ttl, pflag.CommandLine.Lookup("v").Value.String(), summaryInterval)
 
 	// redis
 	klog.Infof("initializing redis client")
@@ -127,7 +133,7 @@ func main() {
 		}
 		klog.Infof("envoy metrics gRPC port bound addr=:%s", grpcPort)
 		gs := newMetricsGRPCServer(defaultGRPCMaxRecvMsgSize, metricsConnectionMaxAge, metricsConnectionAgeGrace)
-		envoy.NewMetricsServer(store, defaultSummaryInterval).Register(gs)
+		envoy.NewMetricsServer(store, summaryInterval).Register(gs)
 		klog.Infof("envoy metrics gRPC listening on %s", ":"+grpcPort)
 		if err := gs.Serve(lis); err != nil {
 			klog.Fatalf("grpc serve: %v", err)
@@ -149,7 +155,7 @@ func main() {
 	}
 	klog.Infof("kube client initialized")
 
-	podsProvider := adapterprovider.NewPodsProvider(kube, store, defaultSummaryInterval)
+	podsProvider := adapterprovider.NewPodsProvider(kube, store, summaryInterval)
 	cmd.WithCustomMetrics(podsProvider)
 	metricsServer, err := cmd.Server()
 	if err != nil {
@@ -219,6 +225,14 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		klog.Fatalf("invalid %s: %v", key, err)
 	}
 	return parsed
+}
+
+func durationWithMinimum(setting string, value, minimum, fallback time.Duration) time.Duration {
+	if value < minimum {
+		klog.Warningf("%s=%s is below the minimum of %s, using default %s", setting, value, minimum, fallback)
+		return fallback
+	}
+	return value
 }
 
 func envInt(key string, fallback int) int {
