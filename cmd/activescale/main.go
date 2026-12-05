@@ -12,18 +12,22 @@ import (
 	"strconv"
 	"time"
 
-	"activescale/internal/envoy"
-	adapterprovider "activescale/internal/provider"
-	redisstore "activescale/internal/redis"
-
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
-
+	"google.golang.org/grpc/keepalive"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
-
 	basecmd "sigs.k8s.io/custom-metrics-apiserver/pkg/cmd"
+
+	"activescale/internal/envoy"
+	adapterprovider "activescale/internal/provider"
+	redisstore "activescale/internal/redis"
+)
+
+const (
+	metricsConnectionMaxAge   = 5 * time.Minute
+	metricsConnectionAgeGrace = 5 * time.Second
 )
 
 func main() {
@@ -119,9 +123,7 @@ func main() {
 			klog.Fatalf("grpc listen: %v", err)
 		}
 		klog.Infof("envoy metrics gRPC port bound addr=:%s", grpcPort)
-		gs := grpc.NewServer(
-			grpc.MaxRecvMsgSize(defaultGRPCMaxRecvMsgSize),
-		)
+		gs := newMetricsGRPCServer(defaultGRPCMaxRecvMsgSize, metricsConnectionMaxAge, metricsConnectionAgeGrace)
 		envoy.NewMetricsServer(store, defaultSummaryInterval).Register(gs)
 		klog.Infof("envoy metrics gRPC listening on %s", ":"+grpcPort)
 		if err := gs.Serve(lis); err != nil {
@@ -178,6 +180,13 @@ func main() {
 		_, _ = w.Write([]byte("ready"))
 	})
 	klog.Fatalf("http server error: %v", http.ListenAndServe(":18080", mux))
+}
+
+func newMetricsGRPCServer(maxRecvMsgSize int, maxConnectionAge, maxConnectionAgeGrace time.Duration) *grpc.Server {
+	return grpc.NewServer(grpc.MaxRecvMsgSize(maxRecvMsgSize), grpc.KeepaliveParams(keepalive.ServerParameters{
+		MaxConnectionAge:      maxConnectionAge,
+		MaxConnectionAgeGrace: maxConnectionAgeGrace,
+	}))
 }
 
 func envOr(key, fallback string) string {
