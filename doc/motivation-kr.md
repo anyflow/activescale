@@ -152,9 +152,9 @@ Istio/Envoy와 kube-apiserver용의 2개의 endpoints 노출. 관련 생태계�
 <https://github.com/envoyproxy/go-control-plane>
 
 1. gRPC `StreamMetrics` 요청 수신
-2. `node.metadata` 또는 Istio `node.id`에서 Pod와 namespace 식별
+2. `node.metadata`에서 `pod.namespace`를 구성하거나 호환되는 `node.id`의 세 번째 필드를 사용
 3. Envoy에서 수집한 gauge를 `inbound_active_requests`, `outbound_active_requests`, `active_connections`로 분류·합산
-4. 각 값을 key = `{context, namespace, pod, metric}`으로 Redis에 저장(TTL 포함)
+4. 각 값을 `<context>:<pod>.<namespace>:<metric>` 키로 Redis에 저장(TTL 포함)
 
 ### kube-apiserver용 API bizlogic
 
@@ -162,7 +162,7 @@ Istio/Envoy와 kube-apiserver용의 2개의 endpoints 노출. 관련 생태계�
 
 - [External metrics API](https://kubernetes.io/docs/reference/external-api/external-metrics.v1beta1/)는 KEDA 등 타 `APIService`가 사용할 가능성이 높으므로 [Custom metrics API](https://kubernetes.io/docs/reference/external-api/custom-metrics.v1beta2/) 사용(대신 타 Custom metrics Adapter를 못 씀. 예컨데 Prometheus Adapter - 이게 필요하면 KEDA 쓰면 되긴 하지만).
 - `GET /apis/custom.metrics.k8s.io/v1beta2/namespaces/default/pods/*/inbound_active_requests?labelSelector=...` 같은 요청 수신
-- namespace, Pod, metric 이름으로 Redis 조회
+- `pod.namespace` 식별자와 metric 이름으로 Redis 조회
 - HPA 대상 Deployment의 각 Pod에 대해 요청한 metric 값을 **리스트로 반환**하여 HPA가 평균 계산. `outbound_active_requests`, `active_connections`도 동일한 형식으로 제공
 
 # 관련 Kubernetes manifest 예시

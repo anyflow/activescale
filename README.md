@@ -147,9 +147,9 @@ Activescale receives Envoy gRPC `StreamMetrics` messages. Each message contains 
 }
 ```
 
-Pod identity extraction prefers `node.metadata.NAME` and `node.metadata.NAMESPACE`.
-If either metadata field is missing, activescale falls back to parsing the Istio-style `node.id`
-(`sidecar~<ip>~<pod>.<namespace>~<namespace>.svc.cluster.local`).
+Activescale builds the `<pod>.<namespace>` identity from `node.metadata.NAME` and `node.metadata.NAMESPACE`.
+When either field is missing, it uses the full third field of a compatible `node.id` (`sidecar~<ip>~<pod>.<namespace>~<dns-domain>`).
+Redis stores each gauge under `<REDIS_CONTEXT>:<pod>.<namespace>:<metric>`. After an upgrade from the separate namespace and Pod key format, fresh Envoy samples populate the new keys.
 
 ### Summary Counters Meaning
 

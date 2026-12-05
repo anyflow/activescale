@@ -30,11 +30,11 @@ import (
 
 type fakeMetricStore map[string]float64
 
-func (s fakeMetricStore) GetGauge(_ context.Context, _, pod, _ string) (float64, bool, error) {
-	if pod == "storage-error" {
+func (s fakeMetricStore) GetGauge(_ context.Context, podIdentity, _ string) (float64, bool, error) {
+	if podIdentity == "storage-error.test" {
 		return 0, false, errors.New("Redis is unavailable")
 	}
-	value, found := s[pod]
+	value, found := s[podIdentity]
 	return value, found, nil
 }
 
@@ -47,10 +47,13 @@ func TestCustomMetricsHTTP(t *testing.T) {
 		status int
 		values map[string]int64
 	}{
-		{"partial selector", "/namespaces/test/pods/*/" + podmetrics.InboundActiveRequests + "?labelSelector=app%3Dmixed", http.StatusOK, map[string]int64{"idle": 0, "busy": 7}},
+		{"partial selector", "/namespaces/test/pods/*/" + podmetrics.InboundActiveRequests + "?labelSelector=app%3Dmixed", http.StatusOK, map[string]int64{"idle": 0, "busy.v2": 7}},
+		{"selector distinguishes namespaces", "/namespaces/other/pods/*/" + podmetrics.InboundActiveRequests + "?labelSelector=app%3Dmixed", http.StatusOK, map[string]int64{"busy.v2": 12}},
 		{"no samples for selected Pod", "/namespaces/test/pods/*/" + podmetrics.InboundActiveRequests + "?labelSelector=app%3Dmissing", http.StatusOK, map[string]int64{}},
 		{"no selected Pods", "/namespaces/test/pods/*/" + podmetrics.InboundActiveRequests + "?labelSelector=app%3Dunmatched", http.StatusOK, map[string]int64{}},
 		{"named zero", "/namespaces/test/pods/idle/" + podmetrics.InboundActiveRequests, http.StatusOK, map[string]int64{"idle": 0}},
+		{"named Pod with a dot", "/namespaces/test/pods/busy.v2/" + podmetrics.InboundActiveRequests, http.StatusOK, map[string]int64{"busy.v2": 7}},
+		{"same Pod name in another namespace", "/namespaces/other/pods/busy.v2/" + podmetrics.InboundActiveRequests, http.StatusOK, map[string]int64{"busy.v2": 12}},
 		{"named missing", "/namespaces/test/pods/uncollected/" + podmetrics.InboundActiveRequests, http.StatusNotFound, nil},
 		{"unsupported selector metric", "/namespaces/test/pods/*/unknown", http.StatusNotFound, nil},
 		{"unsupported named metric", "/namespaces/test/pods/idle/unknown", http.StatusNotFound, nil},
@@ -61,14 +64,17 @@ func TestCustomMetricsHTTP(t *testing.T) {
 		{"named storage error", "/namespaces/test/pods/storage-error/" + podmetrics.InboundActiveRequests, http.StatusInternalServerError, nil},
 	}
 
+	otherPod := testPod("busy.v2", "mixed")
+	otherPod.Namespace = "other"
 	kube := fake.NewSimpleClientset(
 		testPod("idle", "mixed"),
-		testPod("busy", "mixed"),
+		testPod("busy.v2", "mixed"),
+		otherPod,
 		testPod("expired", "mixed"),
 		testPod("uncollected", "missing"),
 		testPod("storage-error", "broken"),
 	)
-	provider := NewPodsProvider(kube, fakeMetricStore{"idle": 0, "busy": 7}, time.Hour)
+	provider := NewPodsProvider(kube, fakeMetricStore{"idle.test": 0, "busy.v2.test": 7, "busy.v2.other": 12}, time.Hour)
 	handler := customMetricsHandler(t, provider)
 
 	for _, test := range tests {
