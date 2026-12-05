@@ -1,28 +1,11 @@
 name: release
 
 on:
-  pull_request:
-    branches:
-      - main
   push:
     branches:
       - main
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: Build a verification candidate or publish a verified candidate
-        type: choice
-        required: true
-        default: candidate
-        options:
-          - candidate
-          - publish
-      candidate_commit:
-        description: Full candidate Git commit SHA for publish mode
-        type: string
-      candidate_digest:
-        description: Verified candidate OCI index digest for publish mode
-        type: string
+    paths:
+      - CHANGELOG.md
 
 permissions:
   contents: read
@@ -31,97 +14,90 @@ env:
   IMAGE: ghcr.io/anyflow/activescale
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-
-      - name: Test
-        run: go test ./...
-
-  candidate:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'candidate'
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GHCR_TOKEN }}
-
-      - name: Build and push candidate image
-        id: image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-          tags: ${{ env.IMAGE }}:rc-${{ github.sha }}
-
-      - name: Record candidate image
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: |
-          {
-            echo "### Verification candidate"
-            printf 'Commit `%s`\n' "$GITHUB_SHA"
-            printf 'Image `%s@%s`\n' "$IMAGE" "$DIGEST"
-            printf 'Tag `rc-%s`\n' "$GITHUB_SHA"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'
-    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
+      pull-requests: read
     concurrency:
       group: release
       cancel-in-progress: false
-    env:
-      CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
-      CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Verify candidate commit
+      - name: Read release request from merged changelog PR
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ ! "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ || ! "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo 'Publish mode requires a full commit SHA and an OCI index digest.' >&2
-            exit 1
-          fi
-          git fetch origin main --tags
-          git merge-base --is-ancestor "$CANDIDATE_COMMIT" origin/main
 
-      - name: Determine version
-        id: version
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -r --arg sha "$GITHUB_SHA" 'first(.[] | select(.merged_at and .base.ref == "main" and .merge_commit_sha == $sha)) | .number')
+          if [[ -z "$pr" ]]; then
+            echo 'No merged PR matches this push.'
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/files" --jq '.[].filename')
+          if ! grep -Fxq CHANGELOG.md <<< "$files"; then
+            echo "PR #$pr did not change CHANGELOG.md."
+            exit 0
+          fi
+
+          previous="$RUNNER_TEMP/previous-changelog.md"
+          if git cat-file -e "$BEFORE:CHANGELOG.md" 2>/dev/null; then
+            git show "$BEFORE:CHANGELOG.md" > "$previous"
+          else
+            : > "$previous"
+          fi
+
+          python3 - "$previous" <<'RELEASE_PLAN'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          number = r"(?:0|[1-9][0-9]*)"
+          heading = re.compile(rf"^## ({number}\.{number}\.{number})$", re.MULTILINE)
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          entries = list(heading.finditer(changelog))
+          if not entries:
+              sys.exit("CHANGELOG.md must contain a '## x.y.z' release heading.")
+
+          previous = heading.search(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          version = entries[0].group(1)
+          if previous and version == previous.group(1):
+              sys.exit(0)
+          if any(entry.group(1) == version for entry in entries[1:]):
+              sys.exit(f"Duplicate changelog version {version}.")
+
+          end = entries[1].start() if len(entries) > 1 else len(changelog)
+          entry = changelog[entries[0].end():end].strip()
+          metadata, _, notes = entry.partition("\n")
+          match = re.fullmatch(r"<!-- candidate: ([0-9a-f]{40}) (sha256:[0-9a-f]{64}) -->", metadata)
+          if not match or not notes.strip():
+              sys.exit("The release entry must contain a candidate commit, OCI digest and release notes.")
+
+          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(notes.strip() + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print(f"VERSION={version}", f"CANDIDATE_COMMIT={match[1]}", f"CANDIDATE_DIGEST={match[2]}", sep="\n", file=env)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+          RELEASE_PLAN
+
+      - name: Verify candidate commit
+        if: steps.plan.outputs.version != ''
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          git merge-base --is-ancestor "$CANDIDATE_COMMIT" "$GITHUB_SHA"
+
+      - name: Verify release version
+        if: steps.plan.outputs.version != ''
         env:
           # Existing unversioned GHCR latest was built from BASE_REVISION.
           BASE_VERSION: 0.0.0
@@ -130,6 +106,13 @@ jobs:
           set -euo pipefail
 
           last_tag="$(git tag --merged origin/main --sort=-version:refname --list | sed -n -E '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/p' | sed -n '1p')"
+          if git show-ref --verify --quiet "refs/tags/v${VERSION}"; then
+            # A retry can finish a release whose Git tag was already pushed.
+            test "$last_tag" = "v${VERSION}"
+            test "$(git rev-parse "refs/tags/v${VERSION}^{commit}")" = "$CANDIDATE_COMMIT"
+            exit 0
+          fi
+
           if [ -n "${last_tag}" ]; then
             git merge-base --is-ancestor "${last_tag}" "${CANDIDATE_COMMIT}"
             current_version="${last_tag#v}"
@@ -160,9 +143,8 @@ jobs:
           fi
 
           if [ "${bump}" = none ]; then
-            echo "No release-worthy commit or image input change found since ${last_tag:-${BASE_REVISION}}"
-            echo 'release=false' >> "${GITHUB_OUTPUT}"
-            exit 0
+            echo "No release-worthy change found since ${last_tag:-${BASE_REVISION}}." >&2
+            exit 1
           fi
 
           case "${bump}" in
@@ -171,20 +153,17 @@ jobs:
             patch) next_version="${major}.${minor}.$((10#${patch} + 1))" ;;
           esac
 
-          if git rev-parse -q --verify "refs/tags/v${next_version}" >/dev/null; then
-            echo "Tag v${next_version} already exists" >&2
+          if [[ "$VERSION" != "$next_version" ]]; then
+            echo "CHANGELOG version $VERSION does not match expected version $next_version." >&2
             exit 1
           fi
 
-          echo 'release=true' >> "${GITHUB_OUTPUT}"
-          echo "version=${next_version}" >> "${GITHUB_OUTPUT}"
-
       - name: Set up Docker Buildx
-        if: steps.version.outputs.release == 'true'
+        if: steps.plan.outputs.version != ''
         uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        if: steps.version.outputs.release == 'true'
+        if: steps.plan.outputs.version != ''
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -192,9 +171,7 @@ jobs:
           password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Promote verified candidate image
-        if: steps.version.outputs.release == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+        if: steps.plan.outputs.version != ''
         run: |
           set -euo pipefail
           manifest="$(docker buildx imagetools inspect "${IMAGE}:rc-${CANDIDATE_COMMIT}" --format '{{json .Manifest}}')"
@@ -203,6 +180,13 @@ jobs:
             ([.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"])
           ' <<< "$manifest" > /dev/null; then
             echo 'The verified digest must match the amd64/arm64 candidate image for this commit.' >&2
+            exit 1
+          fi
+
+          if existing=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}' 2>&1); then
+            test "$existing" = "$CANDIDATE_DIGEST"
+          elif [[ "$existing" != *"not found"* && "$existing" != *"manifest unknown"* ]]; then
+            echo "$existing" >&2
             exit 1
           fi
 
@@ -216,12 +200,25 @@ jobs:
           done
 
       - name: Create Git tag
-        if: steps.version.outputs.release == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+        if: steps.plan.outputs.version != ''
         run: |
           set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git tag -a "v${VERSION}" -m "activescale ${VERSION}" "$CANDIDATE_COMMIT"
-          git push origin "v${VERSION}"
+          tag="v${VERSION}"
+          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "$tag" -m "activescale ${VERSION}" "$CANDIDATE_COMMIT"
+            git push origin "refs/tags/$tag"
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.plan.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --title "Activescale $tag" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
