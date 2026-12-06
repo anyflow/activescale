@@ -26,9 +26,7 @@ Source code는 <https://github.com/anyflow/activescale>에서 확인 가능.
 
 기존 HPA(Horizontal Pod Autoscaler) 설정과 큰 차이 없음.
 
-> [!NOTE]
-> Activescale은 Pod별 합계를 반환하며, 라벨별 집계에 따른 불필요한 복잡성을 줄이기 위해 메트릭 라벨 조건을 무시한다.
-> HPA에서 `metric.name`으로 메트릭을 지정하고 `metric.selector`는 생략한다.
+메트릭 라벨 선택 조건과 Envoy 배치 설정은 [README의 주의사항](../README.md#warnings)을 참고한다.
 
 ### Activescale만 사용하는 경우
 
