@@ -4,9 +4,12 @@ package redisstore
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"activescale/internal/podmetrics"
 )
 
 type Store struct {
@@ -25,26 +28,28 @@ func (s *Store) key(podIdentity, metric string) string {
 	return fmt.Sprintf("%s:%s:%s", s.context, podIdentity, metric)
 }
 
-// SetGauge stores a single gauge value with TTL.
-func (s *Store) SetGauge(ctx context.Context, podIdentity, metric string, val float64) error {
-	return s.rdb.Set(ctx, s.key(podIdentity, metric), fmt.Sprintf("%.6f", val), s.ttl).Err()
+// SetGauge stores a gauge and its timestamp with TTL.
+func (s *Store) SetGauge(ctx context.Context, podIdentity, metric string, sample podmetrics.Sample) error {
+	// Keep the number first so older adapters can still read the gauge.
+	value := fmt.Sprintf("%.6f %d", sample.Value, sample.Timestamp.UnixMilli())
+	return s.rdb.Set(ctx, s.key(podIdentity, metric), value, s.ttl).Err()
 }
 
-// GetGauge returns (value, ok, err). ok=false means missing/expired.
-func (s *Store) GetGauge(ctx context.Context, podIdentity, metric string) (float64, bool, error) {
+// GetGauge returns (sample, ok, err). ok=false means missing/expired.
+func (s *Store) GetGauge(ctx context.Context, podIdentity, metric string) (podmetrics.Sample, bool, error) {
 	v, err := s.rdb.Get(ctx, s.key(podIdentity, metric)).Result()
 	if err == redis.Nil {
-		return 0, false, nil
+		return podmetrics.Sample{}, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return podmetrics.Sample{}, false, err
 	}
-	value, err := parseGauge(v)
-	return value, err == nil, err
+	sample, err := parseGauge(v)
+	return sample, err == nil, err
 }
 
 // GetGauges returns present samples by Pod identity.
-func (s *Store) GetGauges(ctx context.Context, podIdentities []string, metric string) (map[string]float64, error) {
+func (s *Store) GetGauges(ctx context.Context, podIdentities []string, metric string) (map[string]podmetrics.Sample, error) {
 	if len(podIdentities) == 0 {
 		return nil, nil
 	}
@@ -56,33 +61,33 @@ func (s *Store) GetGauges(ctx context.Context, podIdentities []string, metric st
 	for i, podIdentity := range podIdentities {
 		keys[i] = s.key(podIdentity, metric)
 	}
-	samples, err := s.rdb.MGet(ctx, keys...).Result()
+	results, err := s.rdb.MGet(ctx, keys...).Result()
 	if err != nil {
 		return nil, err
 	}
-	if len(samples) != len(podIdentities) {
-		return nil, fmt.Errorf("Redis MGET returned %d results for %d keys", len(samples), len(podIdentities))
+	if len(results) != len(podIdentities) {
+		return nil, fmt.Errorf("Redis MGET returned %d results for %d keys", len(results), len(podIdentities))
 	}
 
-	values := make(map[string]float64, len(podIdentities))
-	for i, sample := range samples {
-		if sample == nil {
+	samples := make(map[string]podmetrics.Sample, len(podIdentities))
+	for i, result := range results {
+		if result == nil {
 			continue
 		}
-		raw, ok := sample.(string)
+		raw, ok := result.(string)
 		if !ok {
-			return nil, fmt.Errorf("Redis MGET returned %T for key %q", sample, keys[i])
+			return nil, fmt.Errorf("Redis MGET returned %T for key %q", result, keys[i])
 		}
-		value, err := parseGauge(raw)
+		sample, err := parseGauge(raw)
 		if err != nil {
 			return nil, err
 		}
-		values[podIdentities[i]] = value
+		samples[podIdentities[i]] = sample
 	}
-	return values, nil
+	return samples, nil
 }
 
-func (s *Store) getPipelinedGauges(ctx context.Context, podIdentities []string, metric string) (map[string]float64, error) {
+func (s *Store) getPipelinedGauges(ctx context.Context, podIdentities []string, metric string) (map[string]podmetrics.Sample, error) {
 	commands := make([]*redis.StringCmd, len(podIdentities))
 	_, err := s.rdb.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for i, podIdentity := range podIdentities {
@@ -95,7 +100,7 @@ func (s *Store) getPipelinedGauges(ctx context.Context, podIdentities []string, 
 		return nil, err
 	}
 
-	values := make(map[string]float64, len(podIdentities))
+	samples := make(map[string]podmetrics.Sample, len(podIdentities))
 	for i, command := range commands {
 		raw, err := command.Result()
 		if err == redis.Nil {
@@ -104,17 +109,26 @@ func (s *Store) getPipelinedGauges(ctx context.Context, podIdentities []string, 
 		if err != nil {
 			return nil, err
 		}
-		value, err := parseGauge(raw)
+		sample, err := parseGauge(raw)
 		if err != nil {
 			return nil, err
 		}
-		values[podIdentities[i]] = value
+		samples[podIdentities[i]] = sample
 	}
-	return values, nil
+	return samples, nil
 }
 
-func parseGauge(raw string) (float64, error) {
-	var value float64
-	_, err := fmt.Sscanf(raw, "%f", &value)
-	return value, err
+func parseGauge(raw string) (podmetrics.Sample, error) {
+	var sample podmetrics.Sample
+	var timestampMillis int64
+	fields, err := fmt.Sscanf(raw, "%f %d", &sample.Value, &timestampMillis)
+	if fields == 1 && err == io.EOF {
+		// Legacy values contain only the gauge.
+		return sample, nil
+	}
+	if err != nil {
+		return podmetrics.Sample{}, err
+	}
+	sample.Timestamp = time.UnixMilli(timestampMillis).UTC()
+	return sample, nil
 }

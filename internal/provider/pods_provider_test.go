@@ -29,19 +29,19 @@ import (
 )
 
 type fakeMetricStore struct {
-	values      map[string]float64
+	values      map[string]podmetrics.Sample
 	singleReads int
 	batchReads  int
 }
 
-func (s *fakeMetricStore) GetGauge(_ context.Context, podIdentity, _ string) (float64, bool, error) {
+func (s *fakeMetricStore) GetGauge(_ context.Context, podIdentity, _ string) (podmetrics.Sample, bool, error) {
 	s.singleReads++
 	return s.sample(podIdentity)
 }
 
-func (s *fakeMetricStore) GetGauges(_ context.Context, podIdentities []string, _ string) (map[string]float64, error) {
+func (s *fakeMetricStore) GetGauges(_ context.Context, podIdentities []string, _ string) (map[string]podmetrics.Sample, error) {
 	s.batchReads++
-	values := make(map[string]float64)
+	values := make(map[string]podmetrics.Sample)
 	for _, podIdentity := range podIdentities {
 		value, found, err := s.sample(podIdentity)
 		if err != nil {
@@ -54,9 +54,9 @@ func (s *fakeMetricStore) GetGauges(_ context.Context, podIdentities []string, _
 	return values, nil
 }
 
-func (s *fakeMetricStore) sample(podIdentity string) (float64, bool, error) {
+func (s *fakeMetricStore) sample(podIdentity string) (podmetrics.Sample, bool, error) {
 	if podIdentity == "storage-error.test" {
-		return 0, false, errors.New("Redis is unavailable")
+		return podmetrics.Sample{}, false, errors.New("Redis is unavailable")
 	}
 	value, found := s.values[podIdentity]
 	return value, found, nil
@@ -98,7 +98,11 @@ func TestCustomMetricsHTTP(t *testing.T) {
 		testPod("uncollected", "missing"),
 		testPod("storage-error", "broken"),
 	)
-	store := &fakeMetricStore{values: map[string]float64{"idle.test": 0, "busy.v2.test": 7, "busy.v2.other": 12}}
+	store := &fakeMetricStore{values: map[string]podmetrics.Sample{
+		"idle.test":     {Value: 0},
+		"busy.v2.test":  {Value: 7, Timestamp: time.Unix(1796518800, 0)},
+		"busy.v2.other": {Value: 12, Timestamp: time.Unix(1796518801, 0)},
+	}}
 	provider := NewPodsProvider(kube, store, time.Hour)
 	handler := customMetricsHandler(t, provider)
 
@@ -106,6 +110,7 @@ func TestCustomMetricsHTTP(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/apis/custom.metrics.k8s.io/v1beta2"+test.path, nil)
 			response := httptest.NewRecorder()
+			queryStart := time.Now().Truncate(time.Second)
 			handler.ServeHTTP(response, request)
 			if response.Code != test.status {
 				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
@@ -126,7 +131,16 @@ func TestCustomMetricsHTTP(t *testing.T) {
 			}
 			values := make(map[string]int64, len(list.Items))
 			for _, item := range list.Items {
-				values[item.DescribedObject.Name] = item.Value.Value()
+				pod := item.DescribedObject
+				values[pod.Name] = item.Value.Value()
+				sample := store.values[podmetrics.PodIdentity(pod.Name, pod.Namespace)]
+				if sample.Timestamp.IsZero() {
+					if item.Timestamp.Time.Before(queryStart) || item.Timestamp.Time.After(time.Now()) {
+						t.Errorf("legacy sample timestamp = %s, want the query time", item.Timestamp.Time)
+					}
+				} else if !item.Timestamp.Time.Equal(sample.Timestamp) {
+					t.Errorf("%s timestamp = %s, want %s", pod.Name, item.Timestamp.Time, sample.Timestamp)
+				}
 			}
 			if !reflect.DeepEqual(values, test.values) || len(list.Items) != len(test.values) {
 				t.Errorf("values = %v, want %v: %s", values, test.values, response.Body.String())

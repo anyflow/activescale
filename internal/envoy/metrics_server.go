@@ -60,6 +60,7 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 			}
 			return err
 		}
+		receivedAt := time.Now()
 		atomic.AddUint64(&s.recvMessages, 1)
 
 		if podIdentity == "" {
@@ -73,28 +74,28 @@ func (s *MetricsServer) StreamMetrics(stream metricsv3.MetricsService_StreamMetr
 			atomic.AddUint64(&s.dropByID, 1)
 			continue
 		}
-		metricValues, seenValues, droppedByName := collectMetricValues(msg.GetEnvoyMetrics())
+		samples, droppedByName := collectMetricValues(msg.GetEnvoyMetrics(), receivedAt)
 		if droppedByName > 0 {
 			atomic.AddUint64(&s.dropName, uint64(droppedByName))
 		}
 
 		for _, metricName := range podmetrics.Names() {
-			if !seenValues[metricName] {
+			sample, found := samples[metricName]
+			if !found {
 				continue
 			}
-			if err := s.store.SetGauge(ctx, podIdentity, metricName, metricValues[metricName]); err != nil {
+			if err := s.store.SetGauge(ctx, podIdentity, metricName, sample); err != nil {
 				klog.Warningf("redis set failed pod_identity=%s: %v", podIdentity, err)
 			} else {
 				atomic.AddUint64(&s.storedMetrics, 1)
-				klog.V(4).Infof("stored %s pod_identity=%s value=%.6f", metricName, podIdentity, metricValues[metricName])
+				klog.V(4).Infof("stored %s pod_identity=%s value=%.6f", metricName, podIdentity, sample.Value)
 			}
 		}
 	}
 }
 
-func collectMetricValues(metricFamilies []*dto.MetricFamily) (map[string]float64, map[string]bool, int) {
-	totals := make(map[string]float64, len(podmetrics.Names()))
-	seen := make(map[string]bool, len(podmetrics.Names()))
+func collectMetricValues(metricFamilies []*dto.MetricFamily, receivedAt time.Time) (map[string]podmetrics.Sample, int) {
+	totals := make(map[string]podmetrics.Sample, len(podmetrics.Names()))
 	droppedByName := 0
 
 	for _, metricFamily := range metricFamilies {
@@ -113,13 +114,22 @@ func collectMetricValues(metricFamilies []*dto.MetricFamily) (map[string]float64
 
 		for _, metric := range metricFamily.GetMetric() {
 			if gauge := metric.GetGauge(); gauge != nil && gauge.Value != nil {
-				totals[metricName] += gauge.GetValue()
-				seen[metricName] = true
+				timestamp := receivedAt
+				if timestampMillis := metric.GetTimestampMs(); timestampMillis > 0 {
+					timestamp = time.UnixMilli(timestampMillis)
+				}
+				total := totals[metricName]
+				total.Value += gauge.GetValue()
+				// An aggregate is only as fresh as its oldest contributing sample.
+				if total.Timestamp.IsZero() || timestamp.Before(total.Timestamp) {
+					total.Timestamp = timestamp
+				}
+				totals[metricName] = total
 			}
 		}
 	}
 
-	return totals, seen, droppedByName
+	return totals, droppedByName
 }
 
 func (s *MetricsServer) logSummary() {

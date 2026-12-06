@@ -2,6 +2,7 @@ package envoy
 
 import (
 	"testing"
+	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	dto "github.com/prometheus/client_model/go"
@@ -63,12 +64,15 @@ func TestExtractPodIdentity(t *testing.T) {
 func TestCollectMetricValues(t *testing.T) {
 	t.Parallel()
 
+	oldest := time.UnixMilli(1796518800123)
+	newer := oldest.Add(time.Second)
+	receivedAt := newer.Add(time.Second)
 	metricFamilies := []*dto.MetricFamily{
 		{
 			Name: proto.String("http.inbound_0.0.0.0_8080;.downstream_rq_active"),
 			Metric: []*dto.Metric{
-				{Gauge: &dto.Gauge{Value: proto.Float64(2)}},
-				{Gauge: &dto.Gauge{Value: proto.Float64(3)}},
+				{Gauge: &dto.Gauge{Value: proto.Float64(2)}, TimestampMs: proto.Int64(newer.UnixMilli())},
+				{Gauge: &dto.Gauge{Value: proto.Float64(3)}, TimestampMs: proto.Int64(oldest.UnixMilli())},
 			},
 		},
 		{
@@ -80,7 +84,7 @@ func TestCollectMetricValues(t *testing.T) {
 		{
 			Name: proto.String("listener.0.0.0.0_8443.downstream_cx_active"),
 			Metric: []*dto.Metric{
-				{Gauge: &dto.Gauge{Value: proto.Float64(7)}},
+				{Gauge: &dto.Gauge{Value: proto.Float64(7)}, TimestampMs: proto.Int64(newer.UnixMilli())},
 			},
 		},
 		{
@@ -103,25 +107,16 @@ func TestCollectMetricValues(t *testing.T) {
 		},
 	}
 
-	values, seen, droppedByName := collectMetricValues(metricFamilies)
-
-	if got := values[podmetrics.InboundActiveRequests]; got != 5 {
-		t.Fatalf("inbound_active_requests total = %v, want 5", got)
+	values, droppedByName := collectMetricValues(metricFamilies, receivedAt)
+	want := map[string]podmetrics.Sample{
+		podmetrics.InboundActiveRequests:  {Value: 5, Timestamp: oldest},
+		podmetrics.OutboundActiveRequests: {Value: 4, Timestamp: receivedAt},
+		podmetrics.ActiveConnections:      {Value: 12, Timestamp: newer},
 	}
-	if !seen[podmetrics.InboundActiveRequests] {
-		t.Fatal("inbound_active_requests should be marked as seen")
-	}
-	if got := values[podmetrics.OutboundActiveRequests]; got != 4 {
-		t.Fatalf("outbound_active_requests total = %v, want 4", got)
-	}
-	if !seen[podmetrics.OutboundActiveRequests] {
-		t.Fatal("outbound_active_requests should be marked as seen")
-	}
-	if got := values[podmetrics.ActiveConnections]; got != 12 {
-		t.Fatalf("active_connections total = %v, want 12", got)
-	}
-	if !seen[podmetrics.ActiveConnections] {
-		t.Fatal("active_connections should be marked as seen")
+	for name, expected := range want {
+		if sample := values[name]; sample.Value != expected.Value || !sample.Timestamp.Equal(expected.Timestamp) {
+			t.Errorf("%s sample = %v, want %v", name, sample, expected)
+		}
 	}
 	if droppedByName != 2 {
 		t.Fatalf("droppedByName = %d, want 2", droppedByName)
@@ -137,14 +132,16 @@ func TestCollectMetricValuesRequiresAnObservedGauge(t *testing.T) {
 		Metric: []*dto.Metric{{Gauge: &dto.Gauge{}}},
 	}
 
-	values, seen, _ := collectMetricValues([]*dto.MetricFamily{gauge})
-	if _, ok := values[podmetrics.InboundActiveRequests]; ok || seen[podmetrics.InboundActiveRequests] {
-		t.Fatalf("gauge without a value was observed: values=%v, seen=%v", values, seen)
+	receivedAt := time.Now()
+	values, _ := collectMetricValues([]*dto.MetricFamily{gauge}, receivedAt)
+	if _, ok := values[podmetrics.InboundActiveRequests]; ok {
+		t.Fatalf("gauge without a value was observed: values=%v", values)
 	}
 
 	gauge.Metric[0].Gauge.Value = proto.Float64(0)
-	values, seen, _ = collectMetricValues([]*dto.MetricFamily{gauge})
-	if !seen[podmetrics.InboundActiveRequests] || values[podmetrics.InboundActiveRequests] != 0 {
-		t.Fatalf("explicit zero was not observed: values=%v, seen=%v", values, seen)
+	values, _ = collectMetricValues([]*dto.MetricFamily{gauge}, receivedAt)
+	sample, found := values[podmetrics.InboundActiveRequests]
+	if !found || sample.Value != 0 || !sample.Timestamp.Equal(receivedAt) {
+		t.Fatalf("explicit zero was not observed: values=%v", values)
 	}
 }

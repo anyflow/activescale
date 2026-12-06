@@ -1,12 +1,21 @@
 package podmetrics
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	InboundActiveRequests  = "inbound_active_requests"
 	OutboundActiveRequests = "outbound_active_requests"
 	ActiveConnections      = "active_connections"
 )
+
+// Sample holds an aggregated gauge and its collection time.
+type Sample struct {
+	Value     float64
+	Timestamp time.Time
+}
 
 type definition struct {
 	name    string

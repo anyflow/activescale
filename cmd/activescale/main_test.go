@@ -82,7 +82,7 @@ func TestMetricsStreamResumesAfterConnectionAge(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := metricsv3.NewMetricsServiceClient(conn)
 
-	openAndSend := func(value float64, storedValue string) metricsv3.MetricsService_StreamMetricsClient {
+	openAndSend := func(value float64, timestampMillis int64, storedValue string) metricsv3.MetricsService_StreamMetricsClient {
 		t.Helper()
 		stream, err := client.StreamMetrics(ctx, grpc.WaitForReady(true))
 		if err != nil {
@@ -95,7 +95,8 @@ func TestMetricsStreamResumesAfterConnectionAge(t *testing.T) {
 			EnvoyMetrics: []*dto.MetricFamily{{
 				Name: proto.String("http.inbound_0.0.0.0_8080.downstream_rq_active"),
 				Metric: []*dto.Metric{{
-					Gauge: &dto.Gauge{Value: proto.Float64(value)},
+					Gauge:       &dto.Gauge{Value: proto.Float64(value)},
+					TimestampMs: proto.Int64(timestampMillis),
 				}},
 			}},
 		}); err != nil {
@@ -114,11 +115,11 @@ func TestMetricsStreamResumesAfterConnectionAge(t *testing.T) {
 		return stream
 	}
 
-	first := openAndSend(1, "1.000000")
+	first := openAndSend(1, 1796518800123, "1.000000 1796518800123")
 	if err := first.RecvMsg(new(metricsv3.StreamMetricsResponse)); status.Code(err) != codes.Unavailable {
 		t.Fatalf("active stream returned %v, want Unavailable after connection expiry", err)
 	}
-	openAndSend(2, "2.000000")
+	openAndSend(2, 1796518801123, "2.000000 1796518801123")
 }
 
 type metricWrite struct {
