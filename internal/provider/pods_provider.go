@@ -23,8 +23,8 @@ import (
 )
 
 type metricStore interface {
-	GetGauge(ctx context.Context, podIdentity, metric string) (float64, bool, error)
-	GetGauges(ctx context.Context, podIdentities []string, metric string) (map[string]float64, error)
+	GetGauge(ctx context.Context, podIdentity, metric string) (podmetrics.Sample, bool, error)
+	GetGauges(ctx context.Context, podIdentities []string, metric string) (map[string]podmetrics.Sample, error)
 }
 
 type PodsProvider struct {
@@ -76,12 +76,12 @@ func (p *PodsProvider) GetMetricBySelector(
 		return nil, err
 	}
 
-	now := metav1.NewTime(time.Now())
+	queryTime := time.Now()
 	podIdentities := make([]string, len(pods.Items))
 	for i, pod := range pods.Items {
 		podIdentities[i] = podmetrics.PodIdentity(pod.Name, namespace)
 	}
-	values, err := p.store.GetGauges(ctx, podIdentities, info.Metric)
+	samples, err := p.store.GetGauges(ctx, podIdentities, info.Metric)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func (p *PodsProvider) GetMetricBySelector(
 	}
 
 	for i, pod := range pods.Items {
-		val, ok := values[podIdentities[i]]
+		sample, ok := samples[podIdentities[i]]
 		if !ok {
 			continue
 		}
@@ -106,8 +106,8 @@ func (p *PodsProvider) GetMetricBySelector(
 			Metric: custommetrics.MetricIdentifier{
 				Name: info.Metric,
 			},
-			Timestamp: now,
-			Value:     *resource.NewQuantity(int64(val), resource.DecimalSI), // rq_active는 보통 정수 성격
+			Timestamp: sampleTimestamp(sample, queryTime),
+			Value:     *resource.NewQuantity(int64(sample.Value), resource.DecimalSI), // rq_active는 보통 정수 성격
 		}
 		out.Items = append(out.Items, mv)
 	}
@@ -135,7 +135,7 @@ func (p *PodsProvider) GetMetricByName(
 	atomic.AddUint64(&p.queryCount, 1)
 	klog.V(2).Infof("custom metrics query namespace=%s pod=%s metric=%s", name.Namespace, name.Name, info.Metric)
 	podIdentity := podmetrics.PodIdentity(name.Name, name.Namespace)
-	val, ok, err := p.store.GetGauge(ctx, podIdentity, info.Metric)
+	sample, ok, err := p.store.GetGauge(ctx, podIdentity, info.Metric)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,6 @@ func (p *PodsProvider) GetMetricByName(
 		return nil, cmprovider.NewMetricNotFoundForError(info.GroupResource, info.Metric, name.Name)
 	}
 
-	now := metav1.NewTime(time.Now())
 	mv := &custommetrics.MetricValue{
 		DescribedObject: custommetrics.ObjectReference{
 			APIVersion: "v1",
@@ -155,12 +154,20 @@ func (p *PodsProvider) GetMetricByName(
 			Name:       name.Name,
 		},
 		Metric:    custommetrics.MetricIdentifier{Name: info.Metric},
-		Timestamp: now,
-		Value:     *resource.NewQuantity(int64(val), resource.DecimalSI),
+		Timestamp: sampleTimestamp(sample, time.Now()),
+		Value:     *resource.NewQuantity(int64(sample.Value), resource.DecimalSI),
 	}
 	klog.V(2).Infof("custom metrics result namespace=%s pod=%s metric=%s", name.Namespace, name.Name, info.Metric)
 	atomic.AddUint64(&p.resultCount, 1)
 	return mv, nil
+}
+
+func sampleTimestamp(sample podmetrics.Sample, queryTime time.Time) metav1.Time {
+	// Legacy Redis values lack a collection time.
+	if sample.Timestamp.IsZero() {
+		return metav1.NewTime(queryTime)
+	}
+	return metav1.NewTime(sample.Timestamp)
 }
 
 func (p *PodsProvider) logSummary() {

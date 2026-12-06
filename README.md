@@ -229,6 +229,8 @@ Each observed Envoy gauge has a Redis TTL of `20s` by default, configurable thro
 
 Selector requests read matching Pod gauges in one `MGET` in standalone mode or in parallel per-node `GET` pipelines in Redis Cluster mode.
 
+The API returns the oldest snapshot timestamp among the gauge samples in each aggregate. A sample without a timestamp uses its receive time. Legacy Redis entries that contain only a number use the query time until a fresh sample replaces them.
+
 - A current value of `0` indicates that Envoy reported a zero gauge.
 - A Pod without a current value is omitted from selector results. When no selected Pod has a current value, the API returns `HTTP 200` with `items: []`.
 - A named Pod lookup without a current value returns `HTTP 404 NotFound`. Unsupported metrics and resource types also return `404`.

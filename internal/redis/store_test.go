@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"activescale/internal/podmetrics"
 )
 
 func TestKeyPreservesPodIdentity(t *testing.T) {
@@ -24,13 +26,16 @@ func TestGetGauges(t *testing.T) {
 
 	pods := []string{"gone.default", "idle.default", "busy.default"}
 	wantKeys := []string{"metrics:gone.default:requests", "metrics:idle.default:requests", "metrics:busy.default:requests"}
-	wantValues := map[string]float64{"idle.default": 0, "busy.default": 3.5}
+	wantValues := map[string]podmetrics.Sample{
+		"idle.default": {Value: 0, Timestamp: time.UnixMilli(1796518800123).UTC()},
+		"busy.default": {Value: 3.5},
+	}
 	for _, mode := range []struct {
 		name    string
 		cluster bool
 	}{{"standalone", false}, {"cluster", true}} {
 		t.Run(mode.name, func(t *testing.T) {
-			client := &batchClient{samples: []any{nil, "0", "3.5"}}
+			client := &batchClient{samples: []any{nil, "0 1796518800123", "3.5"}}
 			store := New(client, time.Second, "metrics", mode.cluster)
 			values, err := store.GetGauges(t.Context(), pods, "requests")
 			if err != nil || !reflect.DeepEqual(values, wantValues) {
@@ -47,6 +52,14 @@ func TestGetGauges(t *testing.T) {
 				t.Errorf("Redis calls = %v, want one %s", client.calls, wantMethod)
 			}
 		})
+	}
+}
+
+func TestParseGaugeRejectsInvalidTimestamp(t *testing.T) {
+	t.Parallel()
+
+	if _, err := parseGauge("3.5 invalid"); err == nil {
+		t.Fatal("parseGauge accepted an invalid timestamp")
 	}
 }
 
