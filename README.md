@@ -56,7 +56,7 @@ Each release has a matching Git tag such as `v0.2.0` and image tag such as `ghcr
 - `outbound_active_requests`: outbound in-flight HTTP requests from `http.outbound_*.downstream_rq_active`
 - `active_connections`: open connections across aggregate Envoy service listeners from `listener.<address>.downstream_cx_active`
 
-Activescale exposes one aggregate per Pod and metric name. The Custom Metrics API's `labelSelector` filters Pods by their Kubernetes labels. Activescale ignores `metricLabelSelector` and returns the full aggregate for each selected Pod. In HPA, set `metric.name` and leave `metric.selector` unset.
+Activescale exposes one aggregate per Pod and metric name. The Custom Metrics API's `labelSelector` filters Pods by their Kubernetes labels. See [Warnings](#warnings) for metric label selectors and Envoy batching.
 
 ### Choosing a request metric
 
@@ -220,6 +220,18 @@ Activescale reads both Envoy HTTP connection manager and listener stats, dependi
 - `active_connections` accepts aggregate `listener.<address>.downstream_cx_active` families for service listener ports.
 - Worker breakdowns such as `listener.<address>.worker_0.downstream_cx_active` and [Istio-reserved proxy ports](https://istio.io/latest/docs/ops/deployment/application-requirements/#ports-used-by-istio) for admin, failure detection, debug, telemetry, health, and DNS are ignored.
 - Traffic-path listeners for outbound (`15001`), inbound (`15006`), and HBONE (`15008`) remain eligible.
+
+## Warnings
+
+### Metric label selectors
+
+Activescale ignores `metricLabelSelector` and returns the full aggregate for each selected Pod. This avoids the added complexity of grouping samples by metric label. In HPA, set `metric.name` and leave `metric.selector` unset.
+
+### Envoy metrics batching
+
+A positive `batch_size` can split one Envoy stats snapshot across several gRPC messages. Activescale aggregates each message separately. When messages contain parts of the same Pod metric, a later partial total can overwrite an earlier one, so HPA can read an undercount. [Envoy Metrics Service configuration](https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/metrics/v3/metrics_service.proto#config-metrics-v3-metricsserviceconfig)
+
+Use the default `batch_size` (unset or `0`) so each snapshot arrives in one message. Istio's standard `envoyMetricsService` configuration uses that default. Setting a positive limit in Istio requires a custom Envoy bootstrap. [Istio bootstrap override](https://istio.io/latest/docs/reference/config/annotations/#sidecar.istio.io/bootstrapOverride)
 
 ## Appendix
 
