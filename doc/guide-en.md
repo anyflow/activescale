@@ -26,6 +26,10 @@ The source code is available at <https://github.com/anyflow/activescale>.
 
 The configuration is nearly identical to a conventional HPA (Horizontal Pod Autoscaler).
 
+> [!NOTE]
+> Activescale returns an aggregate per Pod and ignores metric label selectors to avoid the added complexity of grouping samples by label.
+> In the HPA, set `metric.name` and leave `metric.selector` unset.
+
 ### Activescale Only
 
 ```yaml

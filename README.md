@@ -56,7 +56,7 @@ Each release has a matching Git tag such as `v0.2.0` and image tag such as `ghcr
 - `outbound_active_requests`: outbound in-flight HTTP requests from `http.outbound_*.downstream_rq_active`
 - `active_connections`: open connections across aggregate Envoy service listeners from `listener.<address>.downstream_cx_active`
 
-All metrics are exposed as pod-scoped custom metrics for HPA.
+Activescale exposes one aggregate per Pod and metric name. The Custom Metrics API's `labelSelector` filters Pods by their Kubernetes labels. Activescale ignores `metricLabelSelector` and returns the full aggregate for each selected Pod. In HPA, set `metric.name` and leave `metric.selector` unset.
 
 ### Choosing a request metric
 
